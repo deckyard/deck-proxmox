@@ -14,6 +14,8 @@ templates, metrics, pools, HA, firewall rules, permissions and background
 tasks. It authenticates with an API token
 or a password ticket (TOTP included) and trusts the cluster's own CA.
 
+This deck is part of [Deckyard](https://github.com/deckyard), community decks for [Jennifer](https://jennifer-lang.dev/).
+
 **Infrastructure as Code (IaC).** Guests, cloud-init, pools, HA, firewall
 rules and permissions can be provisioned from a Jennifer program kept in
 version control and reviewed like any other code. The create verbs are not
