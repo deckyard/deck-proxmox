@@ -47,7 +47,7 @@ Every error of kind `"proxmox"`.
 | `secret as string` | API token secret |
 | `ticket as string` | ticket from `login`; `""` for none |
 | `csrf as string` | CSRF prevention token that came with the ticket |
-| `tls as http.TlsOptions` | certificate checking |
+| `tls as net.TLSOptions` | certificate checking |
 | `timeoutMs as int` | idle timeout per request; 0 for the `http` default |
 | `retries as int` | retries of a GET answered 429 or 5xx |
 | `pollMs as int` | interval of `waitTask`'s status checks |

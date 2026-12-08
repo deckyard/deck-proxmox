@@ -64,7 +64,7 @@ export def const DEFAULT_PORT as int init 8006;
  * @field secret {string} API token secret
  * @field ticket {string} ticket from `login`; "" for none
  * @field csrf {string} the CSRF prevention token that came with the ticket
- * @field tls {http.TlsOptions} certificate checking
+ * @field tls {net.TLSOptions} certificate checking
  * @field timeoutMs {int} idle timeout per request in milliseconds; 0 for the `http` default
  * @field retries {int} retries of a GET answered 429 or 5xx
  * @field pollMs {int} interval between task status checks in `waitTask`
@@ -75,7 +75,7 @@ export def struct Client {
     secret as string,
     ticket as string,
     csrf as string,
-    tls as http.TlsOptions,
+    tls as net.TLSOptions,
     timeoutMs as int,
     retries as int,
     pollMs as int
@@ -752,7 +752,7 @@ export func call(c as Client, method as string, path as string, params as map of
         $headers["Content-Type"] = "application/x-www-form-urlencoded";
     }
     def o as http.Options;
-    $o.tls = $c.tls;
+    $o.tlsOptions = $c.tls;
     $o.timeoutMs = $c.timeoutMs;
     if ($verb == "GET") {
         $o.maxRetries = $c.retries;
