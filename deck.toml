@@ -1,6 +1,6 @@
 [package]
 name = "@deckyard/proxmox"
-version = "0.3.0"
+version = "0.4.0"
 description = "A client for the Proxmox VE API: guests, nodes, storage and tasks"
 license = "LGPL-3.0-only"
 authors = ["mplx <mplx@jennifer-lang.dev>"]
