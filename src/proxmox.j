@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.28.0
+# pragma-jennifer-version: >=0.29.0
 # pragma-jennifer-capability: net
 
 /**
@@ -31,6 +31,7 @@
  *   }
  */
 use convert;
+use encoding;
 use json;
 use lists;
 use maps;
@@ -382,8 +383,12 @@ export def struct Acl {
  * so its fields are safe to read once the kind matches.
  *
  * @field kind {string} always `"proxmox"` (`ERROR_KIND`)
- * @field message {string} `proxmox: ` and what failed, for a refused request `<verb> <path>: HTTP <status>: <reason>`
- * @field status {int} the HTTP status the API answered (401, 403, 500, 595, ...); 0 when the deck raised the error itself: a local check (bad input, no such guest, a malformed UPID, `waitTask` out of time), a 2xx reply it cannot use, or an `http` failure of a non-generic kind. Never a network failure, which is kind "net"; not a sign to retry
+ * @field message {string} `proxmox: ` and what failed, for a refused request
+ *   `<verb> <path>: HTTP <status>: <reason>`
+ * @field status {int} the HTTP status the API answered (401, 403, 500, 595, ...); 0 when the deck
+ *   raised the error itself: a local check (bad input, no such guest, a malformed UPID, `waitTask`
+ *   out of time), a 2xx reply it cannot use, or an `http` failure of a non-generic kind. Never a
+ *   network failure, which is kind "net"; not a sign to retry
  */
 export def struct ProxmoxError {
     kind as string,
@@ -440,6 +445,9 @@ func baseUrl(address as string) {
     while (strings.endsWith($url, "/")) {
         $url = $url[..len($url) - 1];
     }
+    if (strings.endsWith($url, ":")) {
+        fail("an address names a host, got " + shownAddress($address));
+    }
     if (strings.endsWith($url, "/api2/json")) {
         $url = $url[..len($url) - len("/api2/json")];
     }
@@ -460,15 +468,62 @@ func baseUrl(address as string) {
 }
 
 /**
+ * Refuse a base URL that could send the credential to another host than it
+ * seems to name (`http://localhost:x@other`), or in clear, or that is no
+ * http(s) URL. Plain `http` is for this machine only (a tunnel, a test).
+ *
+ * @param url {string} the URL
+ * @throws {ProxmoxError} kind `"proxmox"` when it is refused
+ */
+func checkUrl(url as string) {
+    for (def bad in ["@", "?", "#", "\\", " ", "\t", "\r", "\n"]) {
+        if (strings.contains($url, $bad)) {
+            fail("an address holds no spaces, ?, #, \\ or @, got " + shownAddress($url));
+        }
+    }
+    def u as uri.Uri;
+    try {
+        $u = uri.parse($url);
+    } catch (e) {
+        fail("not a URL: " + shownAddress($url));
+    }
+    def scheme as string init strings.lower($u.scheme);
+    if ($u.host == "" or ($scheme != "https" and $scheme != "http")) {
+        fail("an address is a host or an http(s) URL, got " + shownAddress($url));
+    }
+    if (http.isCleartextRemote($url)) {
+        fail("plain http to another machine would send the login in clear, use https: " +
+            shownAddress($url));
+    }
+}
+
+/**
+ * A refused address for an error message, with everything before its last
+ * `@` as `***`: a login part holds a password.
+ *
+ * @param address {string} the address
+ * @return {string} the address in double quotes
+ */
+func shownAddress(address as string) {
+    def at as int init strings.lastIndexOf($address, "@");
+    if ($at < 0) {
+        return "\"" + $address + "\"";
+    }
+    return "\"***" + $address[$at..] + "\"";
+}
+
+/**
  * A client for a host, with no credentials yet.
  *
  * @param address {string} host name, `host:port` or a full `https://` URL
  * @return {Client} the client; full certificate checking, 1 s task polling
- * @throws {ProxmoxError} kind `"proxmox"` when the address is empty
+ * @throws {ProxmoxError} kind `"proxmox"` when the address is empty, holds a login, a query or a
+ *   fragment, is no http(s) URL, or is plain http to another machine
  */
-export func client(address as string) {
+export func client(address as string) as Client {
     def c as Client;
     $c.url = baseUrl($address);
+    checkUrl($c.url);
     $c.pollMs = 1000;
     return $c;
 }
@@ -483,7 +538,7 @@ export func client(address as string) {
  * @return {Client} the changed copy
  * @throws {ProxmoxError} kind `"proxmox"` when the id is not `user@realm!name`
  */
-export func withToken(c as Client, tokenId as string, secret as string) {
+export func withToken(c as Client, tokenId as string, secret as string) as Client {
     if (not strings.contains($tokenId, "@") or not strings.contains($tokenId, "!")) {
         fail("a token id is user@realm!name, got \"" + $tokenId + "\"");
     }
@@ -504,7 +559,7 @@ export func withToken(c as Client, tokenId as string, secret as string) {
  * @throws {ProxmoxError} kind `"proxmox"` when the ticket holds `;`, `,`, spaces or
  *   control characters, which cannot travel in a cookie
  */
-export func withTicket(c as Client, ticket as string, csrf as string) {
+export func withTicket(c as Client, ticket as string, csrf as string) as Client {
     if (regex.matches("[;,\\s\\x00-\\x1f\\x7f]", $ticket)) {
         fail("a ticket holds no separators, spaces or control characters");
     }
@@ -523,7 +578,7 @@ export func withTicket(c as Client, ticket as string, csrf as string) {
  * @param pem {bytes} the certificate
  * @return {Client} the changed copy
  */
-export func withCaCert(c as Client, pem as bytes) {
+export func withCaCert(c as Client, pem as bytes) as Client {
     $c.tls.caCert = $pem;
     $c.tls.skipVerify = false;
     return $c;
@@ -536,7 +591,7 @@ export func withCaCert(c as Client, pem as bytes) {
  * @param c {Client} the client
  * @return {Client} the changed copy
  */
-export func withInsecure(c as Client) {
+export func withInsecure(c as Client) as Client {
     $c.tls.skipVerify = true;
     return $c;
 }
@@ -548,7 +603,7 @@ export func withInsecure(c as Client) {
  * @param ms {int} milliseconds; 0 for the `http` default
  * @return {Client} the changed copy
  */
-export func withTimeout(c as Client, ms as int) {
+export func withTimeout(c as Client, ms as int) as Client {
     $c.timeoutMs = $ms;
     return $c;
 }
@@ -561,7 +616,7 @@ export func withTimeout(c as Client, ms as int) {
  * @param n {int} retries, 0 for none
  * @return {Client} the changed copy
  */
-export func withRetries(c as Client, n as int) {
+export func withRetries(c as Client, n as int) as Client {
     $c.retries = $n;
     return $c;
 }
@@ -573,7 +628,7 @@ export func withRetries(c as Client, n as int) {
  * @param ms {int} milliseconds between checks
  * @return {Client} the changed copy
  */
-export func withPollInterval(c as Client, ms as int) {
+export func withPollInterval(c as Client, ms as int) as Client {
     $c.pollMs = $ms;
     return $c;
 }
@@ -589,7 +644,7 @@ export func withPollInterval(c as Client, ms as int) {
  * @throws {ProxmoxError} kind `"proxmox"` when the login is refused, or when the
  *   account needs a second factor (use `loginTotp`)
  */
-export func login(c as Client, username as string, password as string) {
+export func login(c as Client, username as string, password as string) as Client {
     def data as json.Value init ticketRequest($c, {"username": $username, "password": $password});
     if (field($data, "/NeedTFA") != "") {
         fail("the account " + $username + " needs a second factor: use loginTotp");
@@ -607,7 +662,11 @@ export func login(c as Client, username as string, password as string) {
  * @return {Client} the copy holding the ticket
  * @throws {ProxmoxError} kind `"proxmox"` when either step is refused
  */
-export func loginTotp(c as Client, username as string, password as string, code as string) {
+export func loginTotp(
+    c as Client,
+    username as string,
+    password as string,
+    code as string) as Client {
     def first as json.Value init ticketRequest($c, {"username": $username, "password": $password});
     if (field($first, "/NeedTFA") == "") {
         return keepTicket($c, $first);
@@ -627,7 +686,7 @@ export func loginTotp(c as Client, username as string, password as string, code 
  * @return {Client} the copy holding the new ticket
  * @throws {ProxmoxError} kind `"proxmox"` when the client has no ticket or it was refused
  */
-export func renew(c as Client) {
+export func renew(c as Client) as Client {
     if ($c.ticket == "") {
         fail("renew needs a ticket from login");
     }
@@ -733,12 +792,17 @@ func authHeaders(c as Client, method as string) {
  *   answer comes in time, `"closed"` for a connection closed mid-reply
  * @throws {net.NetError} kind `"net"` when the host cannot be reached
  */
-export func call(c as Client, method as string, path as string, params as map of string to string) {
+export func call(
+    c as Client,
+    method as string,
+    path as string,
+    params as map of string to string) as json.Value {
     def verb as string init strings.upper($method);
     if ($verb != "GET" and $verb != "POST" and $verb != "PUT" and $verb != "DELETE") {
         fail("unsupported method " + $method);
     }
     ensurePath($path);
+    checkUrl($c.url);
     def url as string init $c.url + "/api2/json" + $path;
     def body as string init "";
     def headers as map of string to string init authHeaders($c, $verb);
@@ -758,9 +822,9 @@ export func call(c as Client, method as string, path as string, params as map of
         $o.maxRetries = $c.retries;
         $o.backoffMs = 500;
     }
-    def r as http.Response;
+    def r as http.BytesResponse;
     try {
-        $r = http.send($verb, $url, $headers, $body, $o);
+        $r = http.sendBytes($verb, $url, $headers, encoding.encode("utf-8", $body), $o);
     } catch (e) {
         # a transport failure, a deadline, a closed connection or a
         # cancellation goes on as it is; a cap keeps its kind in failTransport
@@ -769,10 +833,11 @@ export func call(c as Client, method as string, path as string, params as map of
         }
         failTransport($verb + " " + $path, $e);
     }
-    if ($r.status < 200 or $r.status >= 300) {
-        failStatus($verb + " " + $path + ": " + failureText($r), $r.status);
+    def reply as http.Response init textReply($r, $verb + " " + $path);
+    if ($reply.status < 200 or $reply.status >= 300) {
+        failStatus($verb + " " + $path + ": " + failureText($reply), $reply.status);
     }
-    return dataOf($r.body, $verb + " " + $path);
+    return dataOf($reply.body, $verb + " " + $path);
 }
 
 /**
@@ -784,7 +849,7 @@ export func call(c as Client, method as string, path as string, params as map of
  * @return {json.Value} the reply's `data`
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func get(c as Client, path as string, params as map of string to string) {
+export func get(c as Client, path as string, params as map of string to string) as json.Value {
     return call($c, "GET", $path, $params);
 }
 
@@ -798,7 +863,7 @@ export func get(c as Client, path as string, params as map of string to string) 
  * @return {json.Value} the reply's `data`
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func post(c as Client, path as string, params as map of string to string) {
+export func post(c as Client, path as string, params as map of string to string) as json.Value {
     return call($c, "POST", $path, $params);
 }
 
@@ -811,7 +876,7 @@ export func post(c as Client, path as string, params as map of string to string)
  * @return {json.Value} the reply's `data`
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func put(c as Client, path as string, params as map of string to string) {
+export func put(c as Client, path as string, params as map of string to string) as json.Value {
     return call($c, "PUT", $path, $params);
 }
 
@@ -824,8 +889,35 @@ export func put(c as Client, path as string, params as map of string to string) 
  * @return {json.Value} the reply's `data`
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func delete(c as Client, path as string, params as map of string to string) {
+export func delete(c as Client, path as string, params as map of string to string) as json.Value {
     return call($c, "DELETE", $path, $params);
+}
+
+/**
+ * A reply with its body as text. A refusal that is not UTF-8 (a proxy's
+ * error page) is read as Latin-1, so its status is not lost.
+ *
+ * @param r {http.BytesResponse} the reply
+ * @param what {string} the request, for the error message
+ * @return {http.Response} the reply
+ * @throws {ProxmoxError} kind `"proxmox"` for a 2xx reply that is not UTF-8
+ */
+func textReply(r as http.BytesResponse, what as string) {
+    def body as string init "";
+    try {
+        $body = encoding.decode("utf-8", $r.body);
+    } catch (e) {
+        if ($r.status >= 200 and $r.status < 300) {
+            fail($what + ": the reply is not UTF-8");
+        }
+        $body = encoding.decode("iso-8859-1", $r.body);
+    }
+    return http.Response{
+        status: $r.status,
+        statusText: $r.statusText,
+        headers: $r.headers,
+        body: $body
+    };
 }
 
 /**
@@ -904,8 +996,7 @@ func pointerToken(key as string) {
 }
 
 /**
- * The type of a node, `missing` when the pointer does not resolve. Jennifer
- * 0.25.0's `json.typeOf` throws for a missing member instead.
+ * The type of a node, `missing` when the pointer does not resolve.
  *
  * @param v {json.Value} the document
  * @param ptr {string} the pointer; "" for the root
@@ -934,7 +1025,7 @@ func field(v as json.Value, ptr as string) {
     if ($kind == "string") {
         return json.asString($v, $ptr);
     } elseif ($kind == "int") {
-        return convert.toString(json.asInt($v, $ptr));
+        return json.encode(json.get($v, $ptr));
     } elseif ($kind == "float") {
         return convert.toString(json.asFloat($v, $ptr));
     } elseif ($kind == "bool") {
@@ -956,9 +1047,9 @@ func field(v as json.Value, ptr as string) {
 func number(v as json.Value, ptr as string) {
     def kind as string init kindAt($v, $ptr);
     if ($kind == "int") {
-        return json.asInt($v, $ptr);
+        return whole($v, $ptr);
     } elseif ($kind == "float") {
-        return math.trunc(json.asFloat($v, $ptr));
+        return whole($v, $ptr);
     } elseif ($kind == "bool") {
         if (json.asBool($v, $ptr)) {
             return 1;
@@ -971,6 +1062,26 @@ func number(v as json.Value, ptr as string) {
         }
     }
     return 0;
+}
+
+/**
+ * Read a number as an int.
+ *
+ * @param v {json.Value} the document
+ * @param ptr {string} the pointer to an int or float
+ * @return {int} the number, truncated
+ * @throws {ProxmoxError} kind `"proxmox"` when it does not fit an int
+ */
+func whole(v as json.Value, ptr as string) {
+    try {
+        if (json.typeOf($v, $ptr) == "int") {
+            return json.asInt($v, $ptr);
+        }
+        return math.trunc(json.asFloat($v, $ptr));
+    } catch (e) {
+        fail("the reply's number at " + $ptr + " does not fit an int: " +
+            json.encode(json.get($v, $ptr)));
+    }
 }
 
 /**
@@ -1091,7 +1202,7 @@ func storageKey(s as Storage) {
  * @return {Version} the version
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func version(c as Client) {
+export func version(c as Client) as Version {
     def d as json.Value init get($c, "/version", {});
     return Version{
         version: field($d, "/version"),
@@ -1107,7 +1218,7 @@ export func version(c as Client) {
  * @return {list of Node} the nodes
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func nodes(c as Client) {
+export func nodes(c as Client) as list of Node {
     def d as json.Value init get($c, "/nodes", {});
     def out as list of Node init [];
     for (def p in items($d)) {
@@ -1160,7 +1271,7 @@ func guestFrom(d as json.Value, p as string) {
  * @return {list of Guest} the guests
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func guests(c as Client) {
+export func guests(c as Client) as list of Guest {
     def d as json.Value init get($c, "/cluster/resources", {"type": "vm"});
     def out as list of Guest init [];
     for (def p in items($d)) {
@@ -1180,7 +1291,7 @@ export func guests(c as Client) {
  * @return {Guest} the guest
  * @throws {ProxmoxError} kind `"proxmox"` when there is no such guest, or as `call`
  */
-export func guest(c as Client, vmid as int) {
+export func guest(c as Client, vmid as int) as Guest {
     for (def g in guests($c)) {
         if ($g.vmid == $vmid) {
             return $g;
@@ -1214,7 +1325,7 @@ func guestPath(g as Guest) {
  * @return {string} the status
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func status(c as Client, g as Guest) {
+export func status(c as Client, g as Guest) as string {
     def d as json.Value init get($c, guestPath($g) + "/status/current", {});
     def qmp as string init field($d, "/qmpstatus");
     if ($qmp != "") {
@@ -1259,7 +1370,7 @@ func upidOf(d as json.Value, what as string) {
  * @return {string} the task's UPID; `waitTask` follows it
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func start(c as Client, g as Guest) {
+export func start(c as Client, g as Guest) as string {
     return power($c, $g, "start", {});
 }
 
@@ -1271,7 +1382,7 @@ export func start(c as Client, g as Guest) {
  * @return {string} the task's UPID
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func stop(c as Client, g as Guest) {
+export func stop(c as Client, g as Guest) as string {
     return power($c, $g, "stop", {});
 }
 
@@ -1284,7 +1395,7 @@ export func stop(c as Client, g as Guest) {
  * @return {string} the task's UPID
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func shutdown(c as Client, g as Guest, timeoutSec as int) {
+export func shutdown(c as Client, g as Guest, timeoutSec as int) as string {
     def params as map of string to string init {};
     if ($timeoutSec > 0) {
         $params["timeout"] = convert.toString($timeoutSec);
@@ -1300,7 +1411,7 @@ export func shutdown(c as Client, g as Guest, timeoutSec as int) {
  * @return {string} the task's UPID
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func reboot(c as Client, g as Guest) {
+export func reboot(c as Client, g as Guest) as string {
     return power($c, $g, "reboot", {});
 }
 
@@ -1312,7 +1423,7 @@ export func reboot(c as Client, g as Guest) {
  * @return {string} the task's UPID
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func suspend(c as Client, g as Guest) {
+export func suspend(c as Client, g as Guest) as string {
     return power($c, $g, "suspend", {});
 }
 
@@ -1324,7 +1435,7 @@ export func suspend(c as Client, g as Guest) {
  * @return {string} the task's UPID
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func resume(c as Client, g as Guest) {
+export func resume(c as Client, g as Guest) as string {
     return power($c, $g, "resume", {});
 }
 
@@ -1336,7 +1447,7 @@ export func resume(c as Client, g as Guest) {
  * @return {json.Value} the configuration map, Proxmox's keys as they are
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func config(c as Client, g as Guest) {
+export func config(c as Client, g as Guest) as json.Value {
     return get($c, guestPath($g) + "/config", {});
 }
 
@@ -1349,9 +1460,8 @@ export func config(c as Client, g as Guest) {
  * @return {null} nothing; the change is done when it returns
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func setConfig(c as Client, g as Guest, params as map of string to string) {
+export func setConfig(c as Client, g as Guest, params as map of string to string) as null {
     put($c, guestPath($g) + "/config", $params);
-    return null;
 }
 
 /**
@@ -1361,7 +1471,7 @@ export func setConfig(c as Client, g as Guest, params as map of string to string
  * @return {int} a free id
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func nextId(c as Client) {
+export func nextId(c as Client) as int {
     return number(get($c, "/cluster/nextid", {}), "");
 }
 
@@ -1375,7 +1485,7 @@ export func nextId(c as Client) {
  * @return {string} the task's UPID
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func clone(c as Client, g as Guest, newid as int, name as string) {
+export func clone(c as Client, g as Guest, newid as int, name as string) as string {
     return cloneAs($c, $g, $newid, $name, "1");
 }
 
@@ -1392,7 +1502,7 @@ export func clone(c as Client, g as Guest, newid as int, name as string) {
  * @return {string} the task's UPID
  * @throws {ProxmoxError} kind `"proxmox"` when `g` is not a template, or as `call`
  */
-export func linkedClone(c as Client, g as Guest, newid as int, name as string) {
+export func linkedClone(c as Client, g as Guest, newid as int, name as string) as string {
     if (not $g.template) {
         fail("a linked clone needs a template; guest " + convert.toString($g.vmid) + " is none");
     }
@@ -1461,7 +1571,11 @@ func create(
  * @return {string} the task's UPID
  * @throws {ProxmoxError} kind `"proxmox"` when the node or id is missing, or as `call`
  */
-export func createVm(c as Client, node as string, vmid as int, params as map of string to string) {
+export func createVm(
+    c as Client,
+    node as string,
+    vmid as int,
+    params as map of string to string) as string {
     return create($c, $node, "qemu", $vmid, $params);
 }
 
@@ -1484,7 +1598,7 @@ export func createContainer(
     c as Client,
     node as string,
     vmid as int,
-    params as map of string to string) {
+    params as map of string to string) as string {
     if (not maps.has($params, "ostemplate")) {
         fail("a container needs an ostemplate");
     }
@@ -1502,7 +1616,7 @@ export func createContainer(
  * @return {string} the task's UPID
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func destroy(c as Client, g as Guest, purge as bool) {
+export func destroy(c as Client, g as Guest, purge as bool) as string {
     def params as map of string to string init {};
     if ($purge) {
         $params["purge"] = "1";
@@ -1520,7 +1634,7 @@ export func destroy(c as Client, g as Guest, purge as bool) {
  *   converted before the call returns
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func toTemplate(c as Client, g as Guest) {
+export func toTemplate(c as Client, g as Guest) as string {
     def upid as string init field(post($c, guestPath($g) + "/template", {}), "");
     if ($upid != "" and not strings.startsWith($upid, "UPID:")) {
         fail("toTemplate returned no task id");
@@ -1536,7 +1650,7 @@ export func toTemplate(c as Client, g as Guest) {
  * @return {list of Snapshot} the snapshots
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func snapshots(c as Client, g as Guest) {
+export func snapshots(c as Client, g as Guest) as list of Snapshot {
     def d as json.Value init get($c, guestPath($g) + "/snapshot", {});
     def out as list of Snapshot init [];
     def current as list of Snapshot init [];
@@ -1568,7 +1682,7 @@ export func snapshots(c as Client, g as Guest) {
  * @return {string} the task's UPID
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func snapshot(c as Client, g as Guest, name as string, description as string) {
+export func snapshot(c as Client, g as Guest, name as string, description as string) as string {
     def params as map of string to string init {"snapname": $name};
     if ($description != "") {
         $params["description"] = $description;
@@ -1585,7 +1699,7 @@ export func snapshot(c as Client, g as Guest, name as string, description as str
  * @return {string} the task's UPID
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func rollback(c as Client, g as Guest, name as string) {
+export func rollback(c as Client, g as Guest, name as string) as string {
     def path as string init guestPath($g) + "/snapshot/" + uri.encode($name) + "/rollback";
     return upidOf(post($c, $path, {}), "rollback");
 }
@@ -1599,7 +1713,7 @@ export func rollback(c as Client, g as Guest, name as string) {
  * @return {string} the task's UPID
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func deleteSnapshot(c as Client, g as Guest, name as string) {
+export func deleteSnapshot(c as Client, g as Guest, name as string) as string {
     def path as string init guestPath($g) + "/snapshot/" + uri.encode($name);
     return upidOf(delete($c, $path, {}), "deleteSnapshot");
 }
@@ -1612,7 +1726,7 @@ export func deleteSnapshot(c as Client, g as Guest, name as string) {
  * @return {list of Storage} the storages
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func storages(c as Client, node as string) {
+export func storages(c as Client, node as string) as list of Storage {
     def d as json.Value init get($c, "/nodes/" + uri.encode($node) + "/storage", {});
     def out as list of Storage init [];
     for (def p in items($d)) {
@@ -1639,7 +1753,7 @@ export func storages(c as Client, node as string) {
  * @return {Task} the task, with `status` and `exitStatus` empty
  * @throws {ProxmoxError} kind `"proxmox"` when it is not a UPID
  */
-export func parseUpid(upid as string) {
+export func parseUpid(upid as string) as Task {
     def parts as list of string init strings.split($upid, ":");
     if (len($parts) < 8 or $parts[0] != "UPID") {
         fail("not a UPID: " + $upid);
@@ -1674,7 +1788,7 @@ func taskPath(upid as string) {
  * @return {Task} the task; `status` is `running` or `stopped`
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func taskStatus(c as Client, upid as string) {
+export func taskStatus(c as Client, upid as string) as Task {
     def t as Task init parseUpid($upid);
     def d as json.Value init get($c, taskPath($upid) + "/status", {});
     $t.status = field($d, "/status");
@@ -1700,7 +1814,7 @@ export func taskStatus(c as Client, upid as string) {
  * @throws {net.NetError} kind `"net"` after too many refused checks in a row,
  *   or at once for a connection lost after the request was sent
  */
-export func waitTask(c as Client, upid as string, timeoutMs as int) {
+export func waitTask(c as Client, upid as string, timeoutMs as int) as Task {
     # a malformed UPID is a status-0 ProxmoxError, which the loop below
     # would retry like a 5xx answer
     parseUpid($upid);
@@ -1753,7 +1867,7 @@ export func waitTask(c as Client, upid as string, timeoutMs as int) {
  * @return {list of string} the lines, oldest first (Proxmox's first 500)
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func taskLog(c as Client, upid as string) {
+export func taskLog(c as Client, upid as string) as list of string {
     def d as json.Value init get($c, taskPath($upid) + "/log", {"limit": "500"});
     def out as list of string init [];
     for (def p in items($d)) {
@@ -1770,7 +1884,7 @@ export func taskLog(c as Client, upid as string) {
  * @return {Guest} the guest
  * @throws {ProxmoxError} kind `"proxmox"` when no guest or several guests have the name
  */
-export func guestByName(c as Client, name as string) {
+export func guestByName(c as Client, name as string) as Guest {
     def found as list of Guest init [];
     for (def g in guests($c)) {
         if ($g.name == $name) {
@@ -1797,7 +1911,7 @@ export func guestByName(c as Client, name as string) {
  * @throws {ProxmoxError} kind `"proxmox"` as `call`; a VM without a running agent
  *   answers HTTP 500 `QEMU guest agent is not running`
  */
-export func interfaces(c as Client, g as Guest) {
+export func interfaces(c as Client, g as Guest) as list of Interface {
     if ($g.kind == "lxc") {
         return containerInterfaces(get($c, guestPath($g) + "/interfaces", {}));
     }
@@ -1875,7 +1989,7 @@ func getAt(v as json.Value, ptr as string) {
  * @return {list of string} e.g. `["10.0.0.5", "2001:db8::5"]`
  * @throws {ProxmoxError} kind `"proxmox"` as `interfaces`
  */
-export func ipAddresses(c as Client, g as Guest) {
+export func ipAddresses(c as Client, g as Guest) as list of string {
     def out as list of string init [];
     for (def i in interfaces($c, $g)) {
         if ($i.name == "lo") {
@@ -1902,7 +2016,7 @@ export func ipAddresses(c as Client, g as Guest) {
  * @return {string} the task's UPID
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func migrate(c as Client, g as Guest, target as string, online as bool) {
+export func migrate(c as Client, g as Guest, target as string, online as bool) as string {
     def params as map of string to string init {"target": $target};
     if ($online and $g.kind == "lxc") {
         $params["restart"] = "1";
@@ -1922,7 +2036,7 @@ export func migrate(c as Client, g as Guest, target as string, online as bool) {
  * @return {string} the task's UPID; "" when Proxmox resized before answering
  * @throws {ProxmoxError} kind `"proxmox"` when the size is malformed, or as `call`
  */
-export func resizeDisk(c as Client, g as Guest, disk as string, size as string) {
+export func resizeDisk(c as Client, g as Guest, disk as string, size as string) as string {
     if (not regex.matches("^\\+?[0-9]+(\\.[0-9]+)?[KMGT]?$", $size)) {
         fail("a disk size is like +10G or 64G, got \"" + $size + "\"");
     }
@@ -1945,7 +2059,7 @@ export func resizeDisk(c as Client, g as Guest, disk as string, size as string) 
  * @return {string} the task's UPID
  * @throws {ProxmoxError} kind `"proxmox"` on another mode, or as `call`
  */
-export func backup(c as Client, g as Guest, storage as string, mode as string) {
+export func backup(c as Client, g as Guest, storage as string, mode as string) as string {
     if (not lists.contains(["snapshot", "suspend", "stop"], $mode)) {
         fail("a backup mode is snapshot, suspend or stop, got \"" + $mode + "\"");
     }
@@ -1969,7 +2083,11 @@ export func backup(c as Client, g as Guest, storage as string, mode as string) {
  * @return {list of Volume} the volumes
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func contents(c as Client, node as string, storage as string, content as string) {
+export func contents(
+    c as Client,
+    node as string,
+    storage as string,
+    content as string) as list of Volume {
     def params as map of string to string init {};
     if ($content != "") {
         $params["content"] = $content;
@@ -2011,7 +2129,7 @@ func volumeKey(v as Volume) {
  * @return {list of Volume} the backups, oldest first
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func backups(c as Client, node as string, storage as string) {
+export func backups(c as Client, node as string, storage as string) as list of Volume {
     return contents($c, $node, $storage, "backup");
 }
 
@@ -2028,7 +2146,12 @@ export func backups(c as Client, node as string, storage as string) {
  * @return {string} the task's UPID
  * @throws {ProxmoxError} kind `"proxmox"` when the archive is no guest backup, or as `call`
  */
-export func restore(c as Client, node as string, vmid as int, volid as string, storage as string) {
+export func restore(
+    c as Client,
+    node as string,
+    vmid as int,
+    volid as string,
+    storage as string) as string {
     def params as map of string to string init {};
     def kind as string init "";
     def path as string init $volid;
@@ -2061,7 +2184,7 @@ export func restore(c as Client, node as string, vmid as int, volid as string, s
  * @return {string} the task's UPID; "" when it was deleted before the answer
  * @throws {ProxmoxError} kind `"proxmox"` when the id has no storage, or as `call`
  */
-export func deleteVolume(c as Client, node as string, volid as string) {
+export func deleteVolume(c as Client, node as string, volid as string) as string {
     def colon as int init strings.indexOf($volid, ":");
     if ($colon <= 0) {
         fail("a volume id is <storage>:<path>, got \"" + $volid + "\"");
@@ -2091,7 +2214,7 @@ export func downloadUrl(
     storage as string,
     content as string,
     url as string,
-    filename as string) {
+    filename as string) as string {
     if ($content != "iso" and $content != "vztmpl") {
         fail("downloadUrl fetches iso or vztmpl, got \"" + $content + "\"");
     }
@@ -2114,7 +2237,7 @@ export func downloadUrl(
  * @return {list of Appliance} the templates
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func appliances(c as Client, node as string) {
+export func appliances(c as Client, node as string) as list of Appliance {
     def d as json.Value init get($c, "/nodes/" + uri.encode($node) + "/aplinfo", {});
     def out as list of Appliance init [];
     for (def p in items($d)) {
@@ -2140,7 +2263,11 @@ export func appliances(c as Client, node as string) {
  * @return {string} the task's UPID
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func downloadAppliance(c as Client, node as string, storage as string, template as string) {
+export func downloadAppliance(
+    c as Client,
+    node as string,
+    storage as string,
+    template as string) as string {
     def path as string init "/nodes/" + uri.encode($node) + "/aplinfo";
     return upidOf(
         post($c, $path, {"storage": $storage, "template": $template}),
@@ -2197,11 +2324,11 @@ func cloudInitParams(ci as CloudInit) {
  * @return {null} nothing
  * @throws {ProxmoxError} kind `"proxmox"` for a container, or as `call`
  */
-export func setCloudInit(c as Client, g as Guest, ci as CloudInit) {
+export func setCloudInit(c as Client, g as Guest, ci as CloudInit) as null {
     if ($g.kind != "qemu") {
         fail("cloud-init is for VMs; a container takes its settings in createContainer");
     }
-    return setConfig($c, $g, cloudInitParams($ci));
+    setConfig($c, $g, cloudInitParams($ci));
 }
 
 /**
@@ -2212,7 +2339,7 @@ export func setCloudInit(c as Client, g as Guest, ci as CloudInit) {
  * @return {list of Task} the tasks; `exitStatus` is set once a task has stopped
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func recentTasks(c as Client) {
+export func recentTasks(c as Client) as list of Task {
     def d as json.Value init get($c, "/cluster/tasks", {});
     def out as list of Task init [];
     for (def p in items($d)) {
@@ -2243,7 +2370,7 @@ export func recentTasks(c as Client) {
  * @return {json.Value} the status, Proxmox's keys as they are
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func nodeStatus(c as Client, node as string) {
+export func nodeStatus(c as Client, node as string) as json.Value {
     return get($c, "/nodes/" + uri.encode($node) + "/status", {});
 }
 
@@ -2270,7 +2397,7 @@ func metricsParams(timeframe as string) {
  * @return {json.Value} the list of samples, averaged
  * @throws {ProxmoxError} kind `"proxmox"` on another time frame, or as `call`
  */
-export func nodeMetrics(c as Client, node as string, timeframe as string) {
+export func nodeMetrics(c as Client, node as string, timeframe as string) as json.Value {
     return get($c, "/nodes/" + uri.encode($node) + "/rrddata", metricsParams($timeframe));
 }
 
@@ -2284,7 +2411,7 @@ export func nodeMetrics(c as Client, node as string, timeframe as string) {
  * @return {json.Value} the list of samples, averaged
  * @throws {ProxmoxError} kind `"proxmox"` on another time frame, or as `call`
  */
-export func guestMetrics(c as Client, g as Guest, timeframe as string) {
+export func guestMetrics(c as Client, g as Guest, timeframe as string) as json.Value {
     return get($c, guestPath($g) + "/rrddata", metricsParams($timeframe));
 }
 
@@ -2295,7 +2422,7 @@ export func guestMetrics(c as Client, g as Guest, timeframe as string) {
  * @return {list of Pool} the pools
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func pools(c as Client) {
+export func pools(c as Client) as list of Pool {
     def d as json.Value init get($c, "/pools", {});
     def out as list of Pool init [];
     for (def p in items($d)) {
@@ -2313,13 +2440,12 @@ export func pools(c as Client) {
  * @return {null} nothing
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func createPool(c as Client, poolid as string, comment as string) {
+export func createPool(c as Client, poolid as string, comment as string) as null {
     def params as map of string to string init {"poolid": $poolid};
     if ($comment != "") {
         $params["comment"] = $comment;
     }
     post($c, "/pools", $params);
-    return null;
 }
 
 /**
@@ -2331,13 +2457,12 @@ export func createPool(c as Client, poolid as string, comment as string) {
  * @return {null} nothing
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func addToPool(c as Client, poolid as string, vmids as list of int) {
+export func addToPool(c as Client, poolid as string, vmids as list of int) as null {
     def ids as list of string init [];
     for (def id in $vmids) {
         $ids[] = convert.toString($id);
     }
     put($c, "/pools/" + uri.encode($poolid), {"vms": strings.join($ids, ",")});
-    return null;
 }
 
 /**
@@ -2348,9 +2473,8 @@ export func addToPool(c as Client, poolid as string, vmids as list of int) {
  * @return {null} nothing
  * @throws {ProxmoxError} kind `"proxmox"` as `call`; Proxmox refuses a pool with members
  */
-export func deletePool(c as Client, poolid as string) {
+export func deletePool(c as Client, poolid as string) as null {
     delete($c, "/pools/" + uri.encode($poolid), {});
-    return null;
 }
 
 /**
@@ -2373,7 +2497,7 @@ func haSid(g as Guest) {
  * @return {list of HaResource} the HA resources
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func haResources(c as Client) {
+export func haResources(c as Client) as list of HaResource {
     def d as json.Value init get($c, "/cluster/ha/resources", {});
     def out as list of HaResource init [];
     for (def p in items($d)) {
@@ -2396,9 +2520,8 @@ export func haResources(c as Client) {
  * @return {null} nothing
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func enableHa(c as Client, g as Guest, state as string) {
+export func enableHa(c as Client, g as Guest, state as string) as null {
     post($c, "/cluster/ha/resources", {"sid": haSid($g), "state": $state});
-    return null;
 }
 
 /**
@@ -2409,9 +2532,8 @@ export func enableHa(c as Client, g as Guest, state as string) {
  * @return {null} nothing
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func disableHa(c as Client, g as Guest) {
+export func disableHa(c as Client, g as Guest) as null {
     delete($c, "/cluster/ha/resources/" + uri.encode(haSid($g)), {});
-    return null;
 }
 
 /**
@@ -2423,7 +2545,7 @@ export func disableHa(c as Client, g as Guest) {
  * @return {list of FirewallRule} the rules
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func firewallRules(c as Client, g as Guest) {
+export func firewallRules(c as Client, g as Guest) as list of FirewallRule {
     def d as json.Value init get($c, guestPath($g) + "/firewall/rules", {});
     def out as list of FirewallRule init [];
     for (def p in items($d)) {
@@ -2453,7 +2575,7 @@ export func firewallRules(c as Client, g as Guest) {
  * @return {null} nothing
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func addFirewallRule(c as Client, g as Guest, rule as FirewallRule) {
+export func addFirewallRule(c as Client, g as Guest, rule as FirewallRule) as null {
     def params as map of string to string init {
         "type": $rule.type,
         "action": $rule.action,
@@ -2473,7 +2595,6 @@ export func addFirewallRule(c as Client, g as Guest, rule as FirewallRule) {
         }
     }
     post($c, guestPath($g) + "/firewall/rules", $params);
-    return null;
 }
 
 /**
@@ -2485,9 +2606,8 @@ export func addFirewallRule(c as Client, g as Guest, rule as FirewallRule) {
  * @return {null} nothing
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func deleteFirewallRule(c as Client, g as Guest, pos as int) {
+export func deleteFirewallRule(c as Client, g as Guest, pos as int) as null {
     delete($c, guestPath($g) + "/firewall/rules/" + convert.toString($pos), {});
-    return null;
 }
 
 /**
@@ -2497,7 +2617,7 @@ export func deleteFirewallRule(c as Client, g as Guest, pos as int) {
  * @return {list of User} the users
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func users(c as Client) {
+export func users(c as Client) as list of User {
     def d as json.Value init get($c, "/access/users", {});
     def out as list of User init [];
     for (def p in items($d)) {
@@ -2521,7 +2641,7 @@ export func users(c as Client) {
  * @return {list of Acl} the access control list
  * @throws {ProxmoxError} kind `"proxmox"` as `call`
  */
-export func permissions(c as Client) {
+export func permissions(c as Client) as list of Acl {
     def d as json.Value init get($c, "/access/acl", {});
     def out as list of Acl init [];
     for (def p in items($d)) {
@@ -2569,9 +2689,8 @@ func aclParams(acl as Acl) {
  * @return {null} nothing
  * @throws {ProxmoxError} kind `"proxmox"` on another `type`, or as `call`
  */
-export func grant(c as Client, acl as Acl) {
+export func grant(c as Client, acl as Acl) as null {
     put($c, "/access/acl", aclParams($acl));
-    return null;
 }
 
 /**
@@ -2582,11 +2701,10 @@ export func grant(c as Client, acl as Acl) {
  * @return {null} nothing
  * @throws {ProxmoxError} kind `"proxmox"` on another `type`, or as `call`
  */
-export func revoke(c as Client, acl as Acl) {
+export func revoke(c as Client, acl as Acl) as null {
     def params as map of string to string init aclParams($acl);
     $params["delete"] = "1";
     put($c, "/access/acl", $params);
-    return null;
 }
 
 /**
@@ -2668,7 +2786,7 @@ func ticketIssued(ticket as string) {
  * @throws {ProxmoxError} kind `"proxmox"` when the ticket has run out (log in again),
  *   or as `renew`
  */
-export func fresh(c as Client) {
+export func fresh(c as Client) as Client {
     if ($c.ticket == "") {
         return $c;
     }
@@ -2695,7 +2813,7 @@ export func fresh(c as Client) {
  * @param c {Client} the client
  * @return {string} e.g. `https://pve:8006 (API token root@pam!ci)`
  */
-export func describe(c as Client) {
+export func describe(c as Client) as string {
     def who as string init "no credential";
     if ($c.tokenId != "") {
         $who = "API token " + $c.tokenId;
