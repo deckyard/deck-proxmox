@@ -1,7 +1,7 @@
 #!/usr/bin/env -S jennifer run
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.28.0
+# pragma-jennifer-version: >=0.29.0
 
 /**
  * inventory example: list the nodes, their storage, and every guest.
@@ -40,7 +40,8 @@ io.printf("Proxmox VE %s\n\n", $v.version);
 for (def n in proxmox.nodes($c)) {
     def gib as int init 1073741824;
     io.printf(
-        "%s|pad=12 %s|pad=8 %d|pad=3|align=right CPUs  %f|prec=1|pad=5|align=right%% load  %d/%d GiB\n",
+        "%s|pad=12 %s|pad=8 %d|pad=3|align=right CPUs  " +
+            "%f|prec=1|pad=5|align=right%% load  %d/%d GiB\n",
         $n.node,
         $n.status,
         $n.maxcpu,
