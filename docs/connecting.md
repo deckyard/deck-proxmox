@@ -1,10 +1,8 @@
-<!-- SPDX-License-Identifier: LGPL-3.0-only -->
-<!-- SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev> -->
-
 # Connecting
 
 `proxmox.client` takes a host name, `host:port` or a full URL. A bare host
-gets `https://` and port 8006, the API's port:
+gets `https://` and port 8006, the API's port. Plain `http://` is accepted
+only for this machine (a tunnel, a test):
 
 ```jennifer
 import "@deckyard/proxmox/" as proxmox;

@@ -1,6 +1,3 @@
-<!-- SPDX-License-Identifier: LGPL-3.0-only -->
-<!-- SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev> -->
-
 # proxmox cheatsheet
 
 Every export of `@deckyard/proxmox`. Guides are listed in
@@ -224,7 +221,7 @@ Every error of kind `"proxmox"`.
 
 | Function | Returns | Does |
 |---|---|---|
-| `proxmox.client(address)` | `Client` | a client for `host`, `host:port` or a URL; a bare host gets `https://` and port 8006 |
+| `proxmox.client(address)` | `Client` | a client for `host`, `host:port` or a URL; a bare host gets `https://` and port 8006; plain `http://` only for this machine |
 | `proxmox.withToken(c, tokenId, secret)` | `Client` | authenticate with an API token |
 | `proxmox.withTicket(c, ticket, csrf)` | `Client` | use a ticket kept from an earlier `login` |
 | `proxmox.withCaCert(c, pem)` | `Client` | trust this PEM certificate too |
