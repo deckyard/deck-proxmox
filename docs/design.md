@@ -1,6 +1,3 @@
-<!-- SPDX-License-Identifier: LGPL-3.0-only -->
-<!-- SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev> -->
-
 # Design
 
 ## Scope
@@ -55,8 +52,9 @@ whose volumes it restores through Proxmox VE.
 - **Guests.** `guests` lists `/cluster/resources?type=vm` sorted by vmid;
   `guest` and `guestByName` filter it, and `guestByName` fails on a
   duplicate name rather than picking one.
-- **Argument checks before sending.** `create` refuses a `vmid` inside its
-  parameters (it is an argument), `createContainer` requires `ostemplate`,
+- **Argument checks before sending.** `createVm` and `createContainer`
+  refuse a `vmid` inside their parameters (it is an argument),
+  `createContainer` requires `ostemplate`,
   and `restore` chooses QEMU or LXC from the archive name, Proxmox Backup
   Server volume ids included. Cloud-init SSH keys are percent-encoded once
   more, as Proxmox expects inside the form.
@@ -96,8 +94,12 @@ Generic kinds:
 - The `Client` holds the credential in plain text; `describe` is the form
   to log and never shows a secret.
 - Certificates are checked by default. A self-signed Proxmox host is
-  trusted with `withCaCert`; `withInsecure` turns checking off. The deck
-  does not refuse a plain `http://` URL the caller passes explicitly.
+  trusted with `withCaCert`; `withInsecure` turns checking off.
+- HTTPS only: a bare host gets `https://`, and plain `http://` is refused
+  except for this machine (a tunnel, a test).
+- An address holding a login, a query or a fragment is refused
+  (`http://localhost:x@other` names `other`), and the message hides the
+  login.
 - Reply sizes are bounded by `http`'s default cap; the idle timeout is
   `http`'s default unless `withTimeout` sets one.
 
@@ -132,5 +134,5 @@ one.
 - Thrown error structs and lint's L104 for `ProxmoxError`.
 - `net.NetError` and the `"net"` kind (`jennifer`'s M28.65, transport
   errors have their own kind).
-- Floor `>=0.28.0` (the calls 0.29.0 removes are replaced by their 0.28.0 forms): the tests use the UTF-8 codecs of `encoding.encode` /
-  `decode` and `strings.replicate`, new in 0.27.0.
+- Floor `>=0.29.0`, for declared return types (0.29.0) and `http`'s
+  `Options.tlsOptions` (0.28.0).
