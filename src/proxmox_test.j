@@ -1201,9 +1201,7 @@ func testLocalFailuresAndCaps() {
         testing.assertEqual($e.status, 0);
     }
     try {
-        failTransport(
-            "GET /version",
-            Error{kind: "limit", message: "http: response body exceeds 10 bytes"});
+        failTransport("GET /version", "limit", "http: response body exceeds 10 bytes");
         missed("failTransport did not throw");
     } catch (e) {
         testing.assertEqual($e.kind, "limit");
@@ -1211,12 +1209,56 @@ func testLocalFailuresAndCaps() {
             $e.message,
             "proxmox: GET /version: http: response body exceeds 10 bytes");
     }
+}
+
+# What `http` refuses or cannot read (a malformed reply, a bad option, a bad
+# header value) is a ProxmoxError with status 0, not an interpreter fault.
+func testAnHttpFailureIsAProxmoxError() {
+    def l as net.Listener init net.listen("127.0.0.1:0");
+    def t as task of int init serveCanned($l, "HTTP/1.1 200 OK\r\nContent-Length: abc\r\n\r\n");
+    def c as Client init cannedClient($l);
+    def split as Client init $c;
+    $split.secret = "0b1c-secret\r\nx";
+    for (def bad in [$c, withTimeout($c, -1), $split]) {
+        try {
+            get($bad, "/version", {});
+            missed("an unusable exchange passed");
+        } catch (e) {
+            testing.assertEqual($e.kind, ERROR_KIND);
+            testing.assertEqual($e.status, 0);
+            testing.assertContains($e.message, "proxmox: GET /version: ");
+            testing.assertFalse(strings.contains($e.message, "0b1c-secret"));
+        }
+    }
+    net.close($l);
+    task.wait($t);
+}
+
+# A status reply without a status is an unusable reply, asked again up to the
+# limit, not a running task.
+func testWaitTaskNeedsAStatus() {
+    for (def data in ["null", "[]", '{}', '{"status":"other"}']) {
+        def replies as list of Reply init [];
+        for (def i in 0..MAX_POLL_FAILURES) {
+            $replies[] = ok($data);
+        }
+        def f as Fake init fake($replies);
+        try {
+            waitTask(withPollInterval(tokenClient($f), 1), UPID, 2000);
+            missed("waitTask took " + $data + " for a running task");
+        } catch (e) {
+            testing.assertContains($e.message, "the reply has no status");
+            testing.assertEqual($e.status, 0);
+        }
+        testing.assertEqual(len(finish($f)), MAX_POLL_FAILURES);
+    }
     try {
-        failTransport("GET /version", Error{kind: "http", message: "malformed status line"});
-        missed("failTransport did not throw");
+        waitTask(client("http://" + closedAddress()), UPID, -1);
+        missed("a negative wait passed");
     } catch (e) {
-        testing.assertEqual($e.kind, ERROR_KIND);
-        testing.assertEqual($e.status, 0);
+        testing.assertEqual(
+            $e.message,
+            "proxmox: the wait must be 0 (for ever) or more, got -1 ms");
     }
 }
 

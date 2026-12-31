@@ -415,7 +415,8 @@ func failStatus(message as string, status as int) {
 # reached cap (an `http` body cap) stays kind "limit", anything else is a
 # ProxmoxError; the message is `proxmox: <verb> <path>: <cause>` either way.
 # The other generic kinds (`isGeneric`) never get here: `call` passes them on
-# unchanged.
+# unchanged. It takes the kind and message rather than the caught value, which
+# may be a struct of the `http` module or a plain Error.
 
 # isGeneric tells whether an error kind is one every library shares, which
 # the deck passes on instead of rewrapping.
@@ -423,11 +424,11 @@ func isGeneric(kind as string) {
     return $kind == "limit" or $kind == "timeout" or $kind == "closed" or $kind == "net" or
         $kind == "cancelled";
 }
-func failTransport(what as string, e as Error) {
-    if ($e.kind == "limit") {
-        throw Error{kind: "limit", message: "proxmox: " + $what + ": " + $e.message};
+func failTransport(what as string, kind as string, message as string) {
+    if ($kind == "limit") {
+        throw Error{kind: "limit", message: "proxmox: " + $what + ": " + $message};
     }
-    fail($what + ": " + $e.message);
+    fail($what + ": " + $message);
 }
 
 /**
@@ -831,7 +832,7 @@ export func call(
         if (isGeneric($e.kind) and $e.kind != "limit") {
             throw $e;
         }
-        failTransport($verb + " " + $path, $e);
+        failTransport($verb + " " + $path, $e.kind, $e.message);
     }
     def reply as http.Response init textReply($r, $verb + " " + $path);
     if ($reply.status < 200 or $reply.status >= 300) {
@@ -1786,12 +1787,15 @@ func taskPath(upid as string) {
  * @param c {Client} the client
  * @param upid {string} the UPID an action returned
  * @return {Task} the task; `status` is `running` or `stopped`
- * @throws {ProxmoxError} kind `"proxmox"` as `call`
+ * @throws {ProxmoxError} kind `"proxmox"` as `call`, or for a reply with another status or none
  */
 export func taskStatus(c as Client, upid as string) as Task {
     def t as Task init parseUpid($upid);
     def d as json.Value init get($c, taskPath($upid) + "/status", {});
     $t.status = field($d, "/status");
+    if ($t.status != "running" and $t.status != "stopped") {
+        fail("task " + $upid + ": the reply has no status running or stopped");
+    }
     $t.exitStatus = field($d, "/exitstatus");
     return $t;
 }
@@ -1807,8 +1811,8 @@ export func taskStatus(c as Client, upid as string) as Task {
  * @param upid {string} the UPID
  * @param timeoutMs {int} how long to wait; 0 waits for ever
  * @return {Task} the stopped task; it succeeded when `exitStatus` is `OK`
- * @throws {ProxmoxError} kind `"proxmox"` at once for a malformed UPID; when the
- *   time runs out, after too many failed checks in a row, or on a 4xx answer
+ * @throws {ProxmoxError} kind `"proxmox"` at once for a malformed UPID or a negative
+ *   `timeoutMs`; when the time runs out, after too many failed checks in a row, or on a 4xx answer
  * @throws {Error} kind `"timeout"` after too many unanswered checks in a row,
  *   `"closed"` at once for a reply cut short
  * @throws {net.NetError} kind `"net"` after too many refused checks in a row,
@@ -1818,6 +1822,9 @@ export func waitTask(c as Client, upid as string, timeoutMs as int) as Task {
     # a malformed UPID is a status-0 ProxmoxError, which the loop below
     # would retry like a 5xx answer
     parseUpid($upid);
+    if ($timeoutMs < 0) {
+        fail("the wait must be 0 (for ever) or more, got " + convert.toString($timeoutMs) + " ms");
+    }
     def started as time.Time init time.now();
     def failures as int init 0;
     while (true) {

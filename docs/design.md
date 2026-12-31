@@ -48,7 +48,9 @@ whose volumes it restores through Proxmox VE.
   a row, then throws the last failure with its kind. A 4xx answer is final
   (a bad credential does not heal by waiting), and so is a connection lost
   after the request was sent (a sent `net.NetError` or kind `"closed"`).
-  A malformed UPID is refused before the first check.
+  A malformed UPID or a negative wait is refused before the first check. A
+  reply whose status is neither `running` nor `stopped` is one the deck
+  cannot use.
 - **Guests.** `guests` lists `/cluster/resources?type=vm` sorted by vmid;
   `guest` and `guestByName` filter it, and `guestByName` fails on a
   duplicate name rather than picking one.
